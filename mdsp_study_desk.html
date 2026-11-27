@@ -1,0 +1,449 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MDSP Study Desk</title>
+<style>
+:root{--green:#17483d;--mint:#e8f3ed;--line:#d8e2dc;--ink:#20332c}
+*{box-sizing:border-box}
+body{margin:0;background:#f4f6f3;color:var(--ink);font:16px/1.55 system-ui,Arial,sans-serif}
+header{background:var(--green);color:white;padding:24px max(20px,calc((100vw - 1050px)/2))}
+header h1{margin:0;font-size:28px}
+header p{margin:4px 0 0;color:#d6e8df}
+main{max-width:1050px;margin:auto;padding:22px 18px 50px}
+nav,.row{display:flex;gap:9px;flex-wrap:wrap;align-items:center}
+nav{margin-bottom:18px}
+button,select,input,textarea{font:inherit;border:1px solid #cbd8d0;border-radius:8px;padding:10px 12px;background:white;color:inherit}
+button{cursor:pointer}
+button.primary,.active{background:var(--green);color:white;border-color:var(--green)}
+button:disabled{opacity:.5;cursor:not-allowed}
+.panel{background:white;border:1px solid var(--line);border-radius:12px;padding:22px;margin-bottom:16px}
+.muted{color:#68776f;font-size:14px}
+.tag{font-size:12px;color:#36715a;text-transform:uppercase;font-weight:700;letter-spacing:.05em}
+.question{font-size:22px;font-weight:650;margin:18px 0}
+.option{display:block;width:100%;text-align:left;margin:8px 0;padding:12px}
+.option.correct{background:#e4f3e8;border-color:#5b9b70}
+.option.incorrect{background:#fbe9e6;border-color:#c77a6f}
+.explain{border-top:1px solid var(--line);margin-top:18px;padding-top:16px}
+.choice{border:1px solid var(--line);border-radius:8px;padding:12px;margin:9px 0}
+.choice strong{display:block;margin-bottom:4px}
+.controls{display:flex;justify-content:space-between;gap:10px;margin-top:20px}
+textarea{width:100%;min-height:190px;font:13px/1.5 ui-monospace,monospace}
+input[type=text]{width:100%}
+.stats{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:16px}
+.stats span{background:white;border:1px solid var(--line);padding:9px 13px;border-radius:8px}
+@media(max-width:650px){.panel{padding:15px}.question{font-size:19px}}
+</style>
+</head>
+<body>
+<header>
+<h1>MDSP Study Desk</h1>
+<p>Machine Design, Materials and Shop Practice · Offline study website</p>
+</header>
+
+<main>
+<nav>
+<button class="active" data-mode="quiz">Multiple-choice quiz</button>
+<button data-mode="flash">Definition flashcards</button>
+<button data-mode="bank">Question bank editor</button>
+</nav>
+
+<div class="stats">
+<span id="total">Questions: 0</span>
+<span id="score">Correct: 0</span>
+<span id="position">Progress: 0 / 0</span>
+</div>
+
+<section id="app" class="panel" aria-live="polite"></section>
+
+<section class="panel">
+<h3>Import / export question bank</h3>
+<p class="muted">
+The app reads a JSON question bank. Add the complete transcribed
+questions from your PDFs here, then import the JSON. The example
+below demonstrates the required format; it is not the complete
+source question bank.
+</p>
+<div class="row">
+<button id="downloadExample">Download example JSON</button>
+<button id="exportBank">Export current bank</button>
+<label>Import JSON
+<input type="file" id="fileInput" accept=".json,application/json">
+</label>
+</div>
+</section>
+</main>
+
+<script>
+/*
+QUESTION BANK FORMAT
+
+{
+  "source": "IH_02.pdf",
+  "number": 1,
+  "topic": "Materials",
+  "question": "Question text",
+  "choices": [
+    {"term":"Choice A","explanation":"Meaning, use and distinction."},
+    {"term":"Choice B","explanation":"Meaning, use and distinction."},
+    {"term":"Choice C","explanation":"Meaning, use and distinction."},
+    {"term":"Choice D","explanation":"Meaning, use and distinction."}
+  ],
+  "answer": 2,
+  "answerWhy": "Why choice C is correct, based on the source."
+}
+
+answer is a zero-based index:
+0=A, 1=B, 2=C, 3=D.
+*/
+
+const exampleBank = [
+ {
+  source:"DEMO — not an extracted PDF question",
+  number:1,
+  topic:"Material properties",
+  question:"Which property describes a material's ability to be drawn into wire?",
+  choices:[
+   {
+    term:"Elasticity",
+    explanation:"Ability to recover its original shape after the load is removed. It describes recoverable deformation, not drawing into wire."
+   },
+   {
+    term:"Ductility",
+    explanation:"Ability to undergo plastic deformation in tension. It is commonly associated with drawing metal into wire."
+   },
+   {
+    term:"Malleability",
+    explanation:"Ability to undergo plastic deformation under compression, such as hammering or rolling into sheets."
+   },
+   {
+    term:"Hardness",
+    explanation:"Resistance to localized indentation, scratching or wear; it does not describe tensile formability."
+   }
+  ],
+  answer:1,
+  answerWhy:"Ductility is the correct choice because drawing a material into wire involves tensile plastic deformation. Malleability concerns compressive deformation, elasticity concerns recovery, and hardness concerns resistance to indentation or scratching."
+ }
+];
+
+let bank=exampleBank.slice();
+let mode="quiz";
+let index=0;
+let order=[];
+let selected=null;
+let score=0;
+let flashRevealed=false;
+
+const $=id=>document.getElementById(id);
+
+function shuffle(a){
+ let b=a.slice();
+ for(let i=b.length-1;i>0;i--){
+  let j=Math.floor(Math.random()*(i+1));
+  [b[i],b[j]]=[b[j],b[i]];
+ }
+ return b;
+}
+
+function escapeHTML(s){
+ return String(s??"").replace(/[&<>"']/g,c=>({
+  "&":"&amp;",
+  "<":"&lt;",
+  ">":"&gt;",
+  '"':"&quot;",
+  "'":"&#39;"
+ }[c]));
+}
+
+function normalize(s){
+ return String(s??"").trim().toLowerCase().replace(/\s+/g," ");
+}
+
+function start(){
+ score=0;
+ order=shuffle(bank.map((_,i)=>i));
+ index=0;
+ selected=null;
+ flashRevealed=false;
+ render();
+}
+
+function stats(){
+ $("total").textContent="Questions: "+bank.length;
+ $("score").textContent="Correct: "+score;
+ $("position").textContent=
+  "Progress: "+(index<order.length?index+1:order.length)+" / "+order.length;
+}
+
+function render(){
+ stats();
+ let app=$("app");
+
+ if(mode==="bank"){
+  renderEditor();
+  return;
+ }
+
+ if(!bank.length){
+  app.innerHTML="<h2>No questions loaded</h2><p>Import a JSON question bank using the import control below.</p>";
+  return;
+ }
+
+ if(index>=order.length){
+  app.innerHTML=`
+   <h2>Session complete</h2>
+   <p>You answered ${score} question(s) correctly in this session.</p>
+   <button class="primary" id="again">Start another session</button>
+  `;
+  $("again").onclick=start;
+  return;
+ }
+
+ const q=bank[order[index]];
+
+ if(mode==="quiz"){
+  app.innerHTML=`
+   <div class="tag">
+    ${escapeHTML(q.topic)} · ${escapeHTML(q.source)} · Question ${q.number}
+   </div>
+   <div class="question">${escapeHTML(q.question)}</div>
+   <div id="choices"></div>
+   <div id="feedback"></div>
+   <div class="controls">
+    <button id="restart">Restart</button>
+    <button class="primary" id="next" disabled>Next question</button>
+   </div>
+  `;
+
+  const area=$("choices");
+
+  q.choices.forEach((c,i)=>{
+   let b=document.createElement("button");
+   b.className="option";
+   b.textContent=String.fromCharCode(65+i)+". "+c.term;
+   b.onclick=()=>choose(i);
+   area.appendChild(b);
+  });
+
+  $("restart").onclick=start;
+  $("next").onclick=()=>{
+   index++;
+   selected=null;
+   render();
+  };
+
+ }else{
+  app.innerHTML=`
+   <div class="tag">
+    Definition flashcard · ${escapeHTML(q.topic)} · ${escapeHTML(q.source)}
+   </div>
+   <div class="question">Identify the term:</div>
+   <div class="choice">${escapeHTML(q.choices[q.answer].explanation)}</div>
+   <input id="typed" type="text"
+    placeholder="Type the engineering term…"
+    ${flashRevealed?"disabled":""}>
+   <div class="row" style="margin-top:10px">
+    <button class="primary" id="check" ${flashRevealed?"disabled":""}>
+     Check answer
+    </button>
+    <button id="next" ${!flashRevealed?"disabled":""}>Next card</button>
+   </div>
+   <div id="feedback"></div>
+  `;
+
+  $("typed").onkeydown=e=>{
+   if(e.key==="Enter" && !flashRevealed) $("check").click();
+  };
+
+  $("check").onclick=()=>{
+   flashRevealed=true;
+   let answer=q.choices[q.answer];
+   let typed=$("typed").value;
+   let correct=normalize(typed)===normalize(answer.term);
+   if(correct)score++;
+
+   $("feedback").innerHTML=`
+    <div class="explain">
+     <h2>${typed.trim()?(correct?"Correct!":"Not quite"):"No answer typed"}</h2>
+     <p><strong>Your answer:</strong> ${escapeHTML(typed.trim())||"(blank)"}</p>
+     <p><strong>Correct term:</strong> ${escapeHTML(answer.term)}</p>
+     <p>${escapeHTML(q.answerWhy)}</p>
+     <h3>How it differs from the other terms</h3>
+     ${q.choices.map((c,i)=>`
+      <div class="choice">
+       <strong>${String.fromCharCode(65+i)}. ${escapeHTML(c.term)}</strong>
+       ${escapeHTML(c.explanation)}
+      </div>
+     `).join("")}
+    </div>
+   `;
+
+   $("typed").disabled=true;
+   $("check").disabled=true;
+   $("next").disabled=false;
+   stats();
+  };
+
+  $("next").onclick=()=>{
+   index++;
+   flashRevealed=false;
+   render();
+  };
+ }
+}
+
+function choose(i){
+ if(selected!==null)return;
+
+ selected=i;
+ let q=bank[order[index]];
+ let correct=i===q.answer;
+
+ if(correct)score++;
+
+ document.querySelectorAll("#choices button").forEach((b,j)=>{
+  b.disabled=true;
+  if(j===q.answer)b.classList.add("correct");
+  else if(j===i)b.classList.add("incorrect");
+ });
+
+ $("feedback").innerHTML=`
+  <div class="explain">
+   <h2>${correct?"Correct!":"Not quite — review the distinctions."}</h2>
+   <h3>
+    Why ${String.fromCharCode(65+q.answer)}.
+    ${escapeHTML(q.choices[q.answer].term)} is correct
+   </h3>
+   <p>${escapeHTML(q.answerWhy)}</p>
+   <h3>Explanation of every choice</h3>
+   ${q.choices.map((c,j)=>`
+    <div class="choice">
+     <strong>
+      ${String.fromCharCode(65+j)}. ${escapeHTML(c.term)}
+      ${j===q.answer?"✓":""}
+     </strong>
+     ${escapeHTML(c.explanation)}
+    </div>
+   `).join("")}
+  </div>
+ `;
+
+ $("next").disabled=false;
+ stats();
+}
+
+function renderEditor(){
+ $("app").innerHTML=`
+  <h2>Question bank editor</h2>
+  <p class="muted">
+   Edit the JSON data below or import a JSON file.
+   Each question needs four choices, a zero-based answer index,
+   an explanation for each choice, and an answer rationale.
+  </p>
+  <textarea id="jsonEditor" spellcheck="false"></textarea>
+  <div class="row" style="margin-top:10px">
+   <button class="primary" id="apply">Validate and load JSON</button>
+   <button id="resetDemo">Load demo bank</button>
+  </div>
+  <p id="editorMessage" class="muted"></p>
+ `;
+
+ $("jsonEditor").value=JSON.stringify(bank,null,2);
+
+ $("apply").onclick=()=>{
+  try{
+   let x=JSON.parse($("jsonEditor").value);
+   validate(x);
+   bank=x;
+   start();
+   $("editorMessage").textContent="Question bank loaded successfully.";
+  }catch(e){
+   $("editorMessage").textContent="Could not load: "+e.message;
+  }
+ };
+
+ $("resetDemo").onclick=()=>{
+  bank=exampleBank.slice();
+  start();
+  renderEditor();
+ };
+}
+
+function validate(x){
+ if(!Array.isArray(x)||!x.length)
+  throw Error("Expected a non-empty JSON array.");
+
+ x.forEach((q,i)=>{
+  if(
+   !q.question||
+   !Array.isArray(q.choices)||
+   q.choices.length!==4||
+   !Number.isInteger(q.answer)||
+   q.answer<0||
+   q.answer>3||
+   !q.choices.every(c=>c.term&&c.explanation)||
+   !q.answerWhy
+  ){
+   throw Error("Question "+(i+1)+" is missing required fields.");
+  }
+ });
+}
+
+document.querySelectorAll("nav button").forEach(b=>{
+ b.onclick=()=>{
+  mode=b.dataset.mode;
+  document.querySelectorAll("nav button").forEach(x=>
+   x.classList.toggle("active",x===b)
+  );
+  start();
+ };
+});
+
+$("fileInput").onchange=async e=>{
+ let f=e.target.files[0];
+ if(!f)return;
+
+ try{
+  let x=JSON.parse(await f.text());
+  validate(x);
+  bank=x;
+  mode="quiz";
+  document.querySelectorAll("nav button").forEach(x=>
+   x.classList.toggle("active",x.dataset.mode==="quiz")
+  );
+  start();
+ }catch(err){
+  alert("Import failed: "+err.message);
+ }
+};
+
+$("downloadExample").onclick=()=>{
+ download(
+  "mdsp_question_bank_example.json",
+  JSON.stringify(exampleBank,null,2),
+  "application/json"
+ );
+};
+
+$("exportBank").onclick=()=>{
+ download(
+  "mdsp_question_bank.json",
+  JSON.stringify(bank,null,2),
+  "application/json"
+ );
+};
+
+function download(name,data,type){
+ let a=document.createElement("a");
+ let u=URL.createObjectURL(new Blob([data],{type}));
+ a.href=u;
+ a.download=name;
+ a.click();
+ URL.revokeObjectURL(u);
+}
+
+start();
+</script>
+</body>
+</html>
